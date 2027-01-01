@@ -1,0 +1,61 @@
+name: Station logger
+
+on:
+  workflow_dispatch:
+    inputs:
+      next:
+        description: Leave this as it is
+        default: "no"
+  schedule:
+    # Starts the logger again within about an hour if it ever stops
+    - cron: "23 * * * *"
+
+permissions:
+  contents: write
+  actions: write
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  check:
+    name: Is it already running?
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      go: ${{ steps.look.outputs.go }}
+    steps:
+      - id: look
+        env:
+          NEXT: ${{ inputs.next }}
+        run: |
+          if [ "$NEXT" = "yes" ]; then echo "go=yes" >> "$GITHUB_OUTPUT"; exit 0; fi
+          n=$(gh run list --workflow station-logger.yml --limit 30 --json databaseId,status \
+            --jq "[.[] | select(.status != \"completed\" and .databaseId != $GITHUB_RUN_ID)] | length")
+          echo "Other runs: $n"
+          if [ "$n" = "0" ]; then echo "go=yes"; else echo "go=no"; fi >> "$GITHUB_OUTPUT"
+
+  log:
+    name: Save the readings
+    needs: check
+    if: needs.check.outputs.go == 'yes'
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    concurrency:
+      group: station-logger
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.ref_name }}
+      - name: Name for the saves
+        run: |
+          git config user.name "station-logger"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+      - name: Log until the next run
+        env:
+          OPENWEATHER_KEYS: ${{ secrets.OPENWEATHER_KEYS }}
+        run: python3 -u cloud_logger.py
+      - name: Start the next run
+        run: gh workflow run station-logger.yml --ref "$GITHUB_REF_NAME" -f next=yes || true
